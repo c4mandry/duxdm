@@ -1,19 +1,19 @@
-//! Signal handling. SIGINT/SIGTERM/SIGHUP/SIGQUIT set a flag instead of
-//! killing duxdm mid-prompt: the UI loops poll `interrupted()`, cancel the
-//! current prompt and exit cleanly — restoring the terminal on the way out.
-//! Handlers are installed WITHOUT SA_RESTART so a blocked read() returns
-//! EINTR immediately and the prompt reacts at once.
+//! Signal handling. SIGINT/SIGTERM/SIGHUP/SIGQUIT record the signal number
+//! instead of killing duxdm mid-prompt: the UI loops poll `interrupted()`,
+//! cancel the current prompt and exit cleanly — restoring the terminal on
+//! the way out. Handlers are installed WITHOUT SA_RESTART so a blocked
+//! read() returns EINTR immediately and the prompt reacts at once.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicI32, Ordering};
 
-static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+static PENDING: AtomicI32 = AtomicI32::new(0);
 
-extern "C" fn on_signal(_sig: libc::c_int) {
+extern "C" fn on_signal(sig: libc::c_int) {
     // Lock-free atomic store: async-signal-safe.
-    INTERRUPTED.store(true, Ordering::SeqCst);
+    PENDING.store(sig, Ordering::SeqCst);
 }
 
-/// Install the flag-setting handlers.
+/// Install the recording handlers.
 pub fn install() {
     unsafe {
         let mut sa: libc::sigaction = std::mem::zeroed();
@@ -26,10 +26,18 @@ pub fn install() {
     }
 }
 
-/// Has a signal arrived since the last check? Consumes the flag.
-/// ^C at the login prompt cancels (getty-like: the service restarts
-/// duxdm and the prompt comes back); SIGTERM from systemd makes the
-/// main loop exit so the unit can stop cleanly.
-pub fn interrupted() -> bool {
-    INTERRUPTED.swap(false, Ordering::SeqCst)
+/// Has a signal arrived since the last check? Consumes and returns it.
+pub fn interrupted() -> Option<libc::c_int> {
+    let v = PENDING.swap(0, Ordering::SeqCst);
+    if v == 0 {
+        None
+    } else {
+        Some(v)
+    }
+}
+
+/// SIGINT (^C) cancels the current prompt and redraws it (getty-like).
+/// SIGTERM/SIGHUP/SIGQUIT mean the service wants duxdm to leave entirely.
+pub fn is_fatal(sig: libc::c_int) -> bool {
+    sig == libc::SIGTERM || sig == libc::SIGHUP || sig == libc::SIGQUIT
 }

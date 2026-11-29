@@ -32,4 +32,11 @@ Name=Broken X11
 Exec=/bin/false
 EOF
 
+# 4. Fake getty: the q-quit path execs this instead of agetty.
+cat > /tmp/duxdm-test/fake-getty <<'EOF'
+#!/bin/sh
+echo GETTY-STARTED "$@"
+EOF
+chmod +x /tmp/duxdm-test/fake-getty
+
 echo "test env ready: user=duxdmtest pw=duxdmtest123"

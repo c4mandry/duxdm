@@ -96,11 +96,10 @@ def spawn():
         os.environ["DUXDM_WAYLAND_SESSIONS"] = "/tmp/duxdm-test/wayland-sessions"
         os.environ["DUXDM_XSESSIONS"] = "/tmp/duxdm-test/xsessions"
         os.environ["TERM"] = "linux"
-        # Test hook: the X11 path would exec a real Xorg (and grab the
-        # host's VT — dangerous here); /bin/false fails instantly so the
-        # session child times out waiting for the X socket and duxdm
-        # returns to the login screen cleanly.
+        # Test hooks: stub the X server (dangerous on a real VT) and the
+        # getty the q-quit path execs.
         os.environ["DUXDM_XSERVER"] = "/bin/false"
+        os.environ["DUXDM_GETTY"] = "/tmp/duxdm-test/fake-getty"
         os.execv(BIN, [BIN])
     return pid, master
 
@@ -181,18 +180,28 @@ def main():
                         timeout=20.0)
         check("echo restored after failed X11", wait_echo_on(master))
 
-        # 5. ^C while entering the password cancels cleanly — the classic
-        #    trap: the tty must not be left with echo off afterwards.
+        # 5. ^C while entering the password redraws a fresh login prompt
+        #    (getty-like) — the classic trap: echo must come back on.
         pending = b""  # fresh screen for this step
         send(master, USER.encode() + b"\r")
         expect_buffered(master, "password:", label="password prompt (^C test)")
         check("password echo off (^C test)", wait_echo_off(master))
         send(master, b"\x03")
+        expect_buffered(master, "login:", label="fresh login after ^C")
+        check("echo restored after ^C", wait_echo_on(master))
+
+        # 5b. r at the login prompt restarts the login screen.
+        send(master, b"r\r")
+        expect_buffered(master, "login:", label="fresh login after r")
+
+        # 5c. q at the login prompt quits duxdm and execs getty.
+        send(master, b"q\r")
+        expect_buffered(master, "GETTY-STARTED", label="q handed console to getty")
         _, status = os.waitpid(pid, 0)
-        check("clean exit on ^C during password (code 0)",
+        check("clean exit after q -> getty (code 0)",
               os.waitstatus_to_exitcode(status) == 0,
               extra=f"exit={os.waitstatus_to_exitcode(status)}")
-        check("tty restored after ^C (echo back on)", echo_state(master))
+        check("tty restored after q (echo back on)", wait_echo_on(master))
 
         # 6. SIGTERM (as from systemd) also exits cleanly with the tty restored.
         pid2, master2 = spawn()

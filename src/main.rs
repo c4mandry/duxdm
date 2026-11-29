@@ -110,9 +110,13 @@ fn main() {
     };
 
     loop {
-        // ^C (or SIGTERM from systemd): leave cleanly, terminal restored.
-        if signals::interrupted() {
-            break;
+        // A signal arrived while idle (or a fatal one wasn't consumed
+        // elsewhere): leave cleanly, terminal restored.
+        if let Some(sig) = signals::interrupted() {
+            if signals::is_fatal(sig) {
+                break;
+            }
+            // ^C between screens: redraw the login screen instead.
         }
 
         // A finished session may have left the tty in raw mode or with
@@ -121,7 +125,14 @@ fn main() {
 
         let login = match tui::login_screen(&state) {
             Ok(l) => l,
-            Err(tui::LoginOutcome::Cancelled) => break, // ^C / ^D / EOF
+            Err(tui::LoginOutcome::Cancelled) => break, // EOF / SIGTERM: leave
+            Err(tui::LoginOutcome::Quit) => {
+                // q: hand the console back to a normal getty. The worker
+                // execs agetty (never returns); the supervisor waits, so
+                // `systemctl restart duxdm` brings duxdm back.
+                launch::quit_to_getty(&state);
+                break;
+            }
         };
 
         match auth::authenticate(&login.username, &login.password) {
@@ -130,8 +141,13 @@ fn main() {
                 std::thread::sleep(std::time::Duration::from_secs(2));
             }
             Ok(mut client) => match tui::session_menu(&sessions::discover()) {
-                None => drop(client), // menu aborted: close the PAM session
-                Some(entry) => {
+                Ok(None) | Err(false) => drop(client), // aborted: close the PAM session
+                Err(true) => {
+                    // Fatal signal during the menu: leave.
+                    drop(client);
+                    break;
+                }
+                Ok(Some(entry)) => {
                     launch::run_session(&entry, &login.username, &mut client, &state);
                     drop(client); // user logged out: close the PAM session
                 }

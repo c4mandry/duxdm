@@ -26,6 +26,60 @@ fn current_vt() -> String {
         .unwrap_or_else(|_| "1".to_string())
 }
 
+/// Hand the console back to a normal getty and let duxdm's worker become
+/// that getty (q at the login screen). The tty keeps running getty until
+/// `systemctl restart duxdm` (or the getty exits).
+pub fn quit_to_getty(state: &TerminalState) {
+    // Restore the console: termios + text mode + translated keyboard.
+    let _ = tcsetattr(
+        // SAFETY: the fd stays open for the whole process lifetime.
+        unsafe { std::os::fd::BorrowedFd::borrow_raw(state.fd) },
+        SetArg::TCSANOW,
+        &state.original,
+    );
+    const KDSETMODE: libc::c_ulong = 0x4B3A;
+    const KD_TEXT: libc::c_ulong = 0x00;
+    const KDSKBMODE: libc::c_ulong = 0x4B45;
+    const K_XLATE: libc::c_ulong = 0x01;
+    unsafe {
+        libc::ioctl(state.fd, KDSETMODE, KD_TEXT);
+        libc::ioctl(state.fd, KDSKBMODE, K_XLATE);
+    }
+
+    // The tty this console is on (stdin is the console).
+    let tty = std::fs::read_link("/proc/self/fd/0")
+        .ok()
+        .and_then(|p| {
+            p.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+        })
+        .filter(|n| n.starts_with("tty"))
+        .unwrap_or_else(|| format!("tty{}", current_vt()));
+
+    let getty = std::env::var_os("DUXDM_GETTY")
+        .map(PathBuf::from)
+        .filter(|p| !p.as_os_str().is_empty())
+        .or_else(|| find_command(DEFAULT_PATH, "agetty"));
+    match getty {
+        Some(g) => {
+            let err = Command::new(g)
+                .arg("--noclear")
+                .arg("--login-program")
+                .arg("/bin/login")
+                .arg(&tty)
+                .arg("115200")
+                .arg("linux")
+                .exec();
+            eprintln!("duxdm: failed to start getty on {tty}: {err}");
+            std::process::exit(1);
+        }
+        None => {
+            eprintln!("duxdm: agetty not found — cannot hand over the console");
+            std::process::exit(1);
+        }
+    }
+}
+
 /// Find `name` as an executable somewhere on `path`.
 fn find_command(path: &str, name: &str) -> Option<PathBuf> {
     std::env::split_paths(path)
