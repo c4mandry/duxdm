@@ -22,6 +22,85 @@ fn main() {
 
     signals::install();
 
+    // systemd's StandardInput=tty can attach the console as THIS process's
+    // controlling terminal — in systemd's own session. Release it so the
+    // worker below can acquire it in its own session (a tty can only be
+    // the controlling terminal of one session; pam_systemd needs the
+    // worker to own the VT). When the caller is a session leader this also
+    // raises SIGHUP on our process group — the handler above absorbs it.
+    unsafe { libc::ioctl(0, libc::TIOCNOTTY) };
+    let _ = signals::interrupted(); // clear the TIOCNOTTY SIGHUP, if any
+
+    // Fork once: the child acquires a session and the console as its
+    // CONTROLLING terminal. pam_systemd/logind needs that to create the
+    // user's session ON seat0 with the right VT — without it, Wayland/X11
+    // sessions get a seat-less logind session and cannot take the VT or
+    // input devices. The original process stays as a supervisor, forwards
+    // signals to the worker and passes on the exit status (keeps systemd's
+    // main-PID tracking intact).
+    static WORKER: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+    extern "C" fn fwd_signal(sig: libc::c_int) {
+        let worker = WORKER.load(std::sync::atomic::Ordering::SeqCst);
+        if worker > 0 {
+            // SAFETY: kill(2) is async-signal-safe.
+            unsafe { libc::kill(worker, sig) };
+        }
+    }
+    match unsafe { libc::fork() } {
+        -1 => process::exit(1),
+        0 => {}
+        pid => {
+            WORKER.store(pid, std::sync::atomic::Ordering::SeqCst);
+            unsafe {
+                for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT] {
+                    libc::signal(sig, fwd_signal as *const () as usize as libc::sighandler_t);
+                }
+            }
+            let mut status = 0;
+            loop {
+                let r = unsafe { libc::waitpid(pid, &mut status, 0) };
+                if r != -1 {
+                    break;
+                }
+                if std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+                    break;
+                }
+            }
+            process::exit(if libc::WIFEXITED(status) {
+                libc::WEXITSTATUS(status)
+            } else {
+                1
+            });
+        }
+    }
+    unsafe {
+        libc::setsid(); // EPERM if already a session leader — harmless
+        // stdin is the console (StandardInput=tty); make it the ctty.
+        libc::ioctl(0, libc::TIOCSCTTY, 0);
+        // Put our (new) process group in the tty's foreground so reads
+        // are not stopped by SIGTTIN.
+        let pgid = libc::getpgrp();
+        libc::tcsetpgrp(0, pgid);
+    }
+    // pam_systemd also honors these when creating the logind session.
+    // XDG_SESSION_CLASS matters most: without it, a root caller gets a
+    // class=manager session, which logind forbids from changing session
+    // type or taking device control (breaks Wayland/X11 compositors).
+    // SAFETY: single-threaded, before any threads exist.
+    unsafe {
+        std::env::set_var("XDG_SEAT", "seat0");
+        std::env::set_var("XDG_SESSION_CLASS", "user");
+    }
+    if let Ok(active) = std::fs::read_to_string("/sys/class/tty/tty0/active") {
+        let vt = active.trim().trim_start_matches("tty").to_string();
+        if !vt.is_empty() {
+            // SAFETY: as above.
+            unsafe {
+                std::env::set_var("XDG_VTNR", vt);
+            }
+        }
+    }
+
     let state = match tui::terminal_setup() {
         Ok(s) => s,
         Err(e) => {
