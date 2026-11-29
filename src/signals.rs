@@ -36,6 +36,12 @@ pub fn interrupted() -> Option<libc::c_int> {
     }
 }
 
+/// Put a consumed signal back so the next poll still sees it (used when a
+/// deeper layer handled it but the main loop must also act on it).
+pub fn pending_again(sig: libc::c_int) {
+    PENDING.store(sig, Ordering::SeqCst);
+}
+
 /// SIGINT (^C) cancels the current prompt and redraws it (getty-like).
 /// SIGTERM/SIGHUP/SIGQUIT mean the service wants duxdm to leave entirely.
 pub fn is_fatal(sig: libc::c_int) -> bool {

@@ -18,6 +18,7 @@ import os
 import pty
 import select
 import struct
+import subprocess
 import sys
 import termios
 import time
@@ -157,8 +158,9 @@ def main():
         expect_buffered(master, "TestSession", label="wayland entry listed")
         expect_buffered(master, "Broken X11", label="x11 entry listed")
 
-        # 4. start the fake wayland session (entry 1)
-        send(master, b"1\r")
+        # 4. start the fake wayland session (TestSession; entries are
+        #    sorted: 1 Sleeper, 2 TestSession, 3 Broken X11)
+        send(master, b"2\r")
         expect_buffered(master, "DUXDM-SESSION-RAN", label="session executed")
         expect_buffered(master, "RUNTIME-OK", label="XDG_RUNTIME_DIR set")
         expect_buffered(master, "SEAT-OK", label="XDG_SEAT set")
@@ -175,7 +177,7 @@ def main():
         check("password echo off (x11)", wait_echo_off(master))
         send(master, PW.encode() + b"\r")
         expect_buffered(master, "choose a session", label="session menu (x11)")
-        send(master, b"2\r")
+        send(master, b"3\r")
         expect_buffered(master, "login:", label="back at login after failed X11",
                         timeout=20.0)
         check("echo restored after failed X11", wait_echo_on(master))
@@ -212,6 +214,32 @@ def main():
         check("clean exit on SIGTERM", os.waitstatus_to_exitcode(status) == 0,
               extra=f"exit={os.waitstatus_to_exitcode(status)}")
         check("tty restored after SIGTERM", echo_state(master2))
+
+        # 7. SIGTERM while a session is running must take the session down
+        #    (no orphaned session processes — systemd stop must not leave
+        #    them behind). The Sleeper session is a process-group leader;
+        #    duxdm kills -pgid on the fatal signal.
+        pid3, master3 = spawn()
+        pending = b""
+        expect_buffered(master3, "login:", label="login prompt (orphan test)")
+        send(master3, USER.encode() + b"\r")
+        expect_buffered(master3, "password:", label="password prompt (orphan test)")
+        send(master3, PW.encode() + b"\r")
+        expect_buffered(master3, "choose a session", label="session menu (orphan test)")
+        send(master3, b"1\r")  # entries: Sleeper, TestSession, Broken X11
+        expect_buffered(master3, "SLEEPER-STARTED", label="sleeper session started")
+        os.kill(pid3, 15)
+        _, status = os.waitpid(pid3, 0)
+        check("clean exit on SIGTERM during a session",
+              os.waitstatus_to_exitcode(status) == 0,
+              extra=f"exit={os.waitstatus_to_exitcode(status)}")
+        time.sleep(0.5)
+        orphan = subprocess.run(
+            ["pgrep", "-f", "sleep 300"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        check("session killed with duxdm (no orphan)", orphan.returncode != 0)
     except AssertionError as e:
         print(f"ASSERTION: {e}")
         FAILURES.append("driver raised")

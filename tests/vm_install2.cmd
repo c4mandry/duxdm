@@ -1,0 +1,12 @@
+send sudo apt-get install -y weston xterm
+expect duxdmtest@duxdmvm1
+send echo W0Rlc2t0b3AgRW50cnldCk5hbWU9V2F5bGFuZCBEZW1vICh3ZXN0b24pCkNvbW1lbnQ9d2VzdG9uIGRlbW8gZm9yIGR1eGRtIHRlc3RpbmcKRXhlYz0vdXNyL2xvY2FsL2Jpbi9kdXhkbS13YXlsYW5kLWRlbW8KVHlwZT1BcHBsaWNhdGlvbgo= | base64 -d | sudo tee /usr/share/wayland-sessions/duxdm-demo.desktop
+expect duxdmtest@duxdmvm1
+send echo W0Rlc2t0b3AgRW50cnldCk5hbWU9WDExIERlbW8gKHh0ZXJtKQpDb21tZW50PXh0ZXJtIGRlbW8gZm9yIGR1eGRtIHRlc3RpbmcKRXhlYz14dGVybSAtZmEgTW9ub3NwYWNlIC1mcyAxOCAtYmcgYmxhY2sgLWZnIHdoaXRlIC1nZW9tZXRyeSAxMDB4MzAKVHlwZT1BcHBsaWNhdGlvbgo= | base64 -d | sudo tee /usr/share/xsessions/duxdm-demo.desktop
+expect duxdmtest@duxdmvm1
+send echo IyEvYmluL3NoCiMgZGVtbzogc3RhcnQgd2VzdG9uIG9uIHRoZSBWVCwgdGhlbiBhIHRlcm1pbmFsIGluc2lkZSBpdAp3ZXN0b24gLS13aWR0aD04MDAgLS1oZWlnaHQ9NjAwIC0tbG9nPS90bXAvd2VzdG9uLmxvZyAmCldQSUQ9JCEKc2xlZXAgNAp3ZXN0b24tdGVybWluYWwgLS1mb250LXNpemU9MjAKa2lsbCAkV1BJRCAyPi9kZXYvbnVsbAo= | base64 -d | sudo tee /usr/local/bin/duxdm-wayland-demo
+expect duxdmtest@duxdmvm1
+send sudo chmod +x /usr/local/bin/duxdm-wayland-demo
+expect duxdmtest@duxdmvm1
+send which weston xterm Xorg
+expect /usr/bin/Xorg

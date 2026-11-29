@@ -1,0 +1,6 @@
+send echo IyEvYmluL3NoCiMgZGVtbzogc3RhcnQgd2VzdG9uIG9uIHRoZSBWVCwgdGhlbiBhIHRlcm1pbmFsIGluc2lkZSBpdApleHBvcnQgV0FZTEFORF9ESVNQTEFZPXdheWxhbmQtMAp3ZXN0b24gLS1sb2c9L3RtcC93ZXN0b24ubG9nICYKV1BJRD0kIQpzbGVlcCA0Cndlc3Rvbi10ZXJtaW5hbCAtLWZvbnQtc2l6ZT0yMCA+IC90bXAvd3QubG9nIDI+JjEKZWNobyAiV1QgZXhpdDogJD8iID4+IC90bXAvd3QubG9nCmtpbGwgJFdQSUQgMj4vZGV2L251bGwK | base64 -d | sudo tee /usr/local/bin/duxdm-wayland-demo
+expect duxdmtest@duxdmvm1
+send sudo chmod +x /usr/local/bin/duxdm-wayland-demo
+expect duxdmtest@duxdmvm1
+send cat /tmp/wt.log
+expect duxdmtest@duxdmvm1

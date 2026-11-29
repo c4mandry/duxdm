@@ -60,7 +60,7 @@ usually pulls it in); Wayland sessions need nothing extra.
 At the `login:` prompt a few keys are special:
 
 - `q` — quit duxdm and hand the console to a normal `agetty` (`login:`
-  continues to work; `sudo systemctl start duxdm` brings duxdm back).
+  continues to work; `sudo systemctl restart duxdm` brings duxdm back).
 - `r` — redraw a fresh login screen.
 - `^C` / `^D` — cancel the current prompt and redraw a fresh one.
 

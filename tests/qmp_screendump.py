@@ -1,44 +1,26 @@
 #!/usr/bin/env python3
-"""Talk QMP over a unix socket: send a screendump to a host-side file."""
+"""Take a QMP screendump and convert to PNG.
+
+Usage: qmp_screendump.py SOCKET OUT_PREFIX
+Writes OUT_PREFIX.ppm and OUT_PREFIX.png
+"""
 import json
 import socket
+import subprocess
 import sys
 
-sock_path = sys.argv[1]
-out_file = sys.argv[2]
-
+sock_path, prefix = sys.argv[1], sys.argv[2]
 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 s.connect(sock_path)
 s.settimeout(5)
-
-
-def recv_obj():
-    buf = b""
-    while True:
-        chunk = s.recv(4096)
-        if not chunk:
-            raise RuntimeError(f"qmp closed; buf={buf!r}")
-        buf += chunk
-        try:
-            return json.loads(buf)
-        except json.JSONDecodeError:
-            continue
-
-
-greeting = recv_obj()  # {"QMP": {...}}
-if "QMP" not in greeting:
-    raise RuntimeError(f"unexpected greeting: {greeting}")
-
+s.recv(65536)
 s.sendall(json.dumps({"execute": "qmp_capabilities"}).encode() + b"\n")
-recv_obj()
-
+s.recv(65536)
 s.sendall(
-    json.dumps(
-        {"execute": "screendump", "arguments": {"filename": out_file}}
-    ).encode()
+    json.dumps({"execute": "screendump", "arguments": {"filename": prefix + ".ppm"}}).encode()
     + b"\n"
 )
-r = recv_obj()
-print(r)
-if "return" not in r:
-    sys.exit(1)
+s.recv(65536)
+subprocess.run(["sudo", "chown", str(__import__("os").getuid()), prefix + ".ppm"], check=False)
+subprocess.run(["convert", prefix + ".ppm", prefix + ".png"], check=True)
+print(f"wrote {prefix}.png")

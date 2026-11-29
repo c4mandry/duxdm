@@ -63,6 +63,15 @@ pub fn apply_login_mode(state: &TerminalState) {
     t.local_flags |= LocalFlags::ICANON | LocalFlags::ECHO | LocalFlags::ISIG;
     let _ = tcsetattr(as_fd(state.fd), SetArg::TCSANOW, &t);
 
+    // A finished session set itself as the tty's foreground process group;
+    // take it back so the login prompt's reads are not stopped by SIGTTIN.
+    // Reclaiming the foreground from a background group raises SIGTTOU —
+    // ignore it for this call (the worker never does job control itself).
+    unsafe {
+        libc::signal(libc::SIGTTOU, libc::SIG_IGN);
+        libc::tcsetpgrp(state.fd, libc::getpgrp());
+    }
+
     // A crashed session can leave the console in graphics mode or the
     // keyboard in raw (scancode) mode: text would not render, keys would
     // type garbage, and Ctrl+Alt+Fn switching would misbehave. Reset both

@@ -15,6 +15,27 @@ use std::process;
 fn main() {
     // A display manager has to authenticate other users and change uid —
     // refuse to run unprivileged instead of failing mysteriously later.
+    for arg in std::env::args().skip(1) {
+        match arg.as_str() {
+            "-v" | "--version" => {
+                println!("duxdm {}", env!("CARGO_PKG_VERSION"));
+                process::exit(0);
+            }
+            "-h" | "--help" => {
+                println!(
+                    "duxdm — simple TUI display manager\n\n\
+Usage: duxdm\n\n\
+Runs on the current tty (usually tty1 via duxdm.service). At the login\n\
+prompt: q = hand the console to getty, r = restart the prompt,\n\
+^C/^D = fresh prompt.\n\n\
+Options:\n  -v, --version   print the version and exit\n  -h, --help      print this help and exit"
+                );
+                process::exit(0);
+            }
+            _ => {}
+        }
+    }
+
     if unsafe { libc::geteuid() } != 0 {
         eprintln!("duxdm: must run as root (it logs in as other users).");
         process::exit(1);

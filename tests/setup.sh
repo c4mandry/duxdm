@@ -26,6 +26,11 @@ cat > /tmp/duxdm-test/wayland-sessions/test.desktop <<'EOF'
 Name=TestSession
 Exec=/bin/sh -c 'echo DUXDM-SESSION-RAN; [ -n "$XDG_RUNTIME_DIR" ] && echo RUNTIME-OK; [ -n "$XDG_SEAT" ] && echo SEAT-OK; [ -n "$XDG_VTNR" ] && echo VTNR-OK'
 EOF
+cat > /tmp/duxdm-test/wayland-sessions/sleeper.desktop <<'EOF'
+[Desktop Entry]
+Name=Sleeper
+Exec=/bin/sh -c 'echo SLEEPER-STARTED; sleep 300'
+EOF
 cat > /tmp/duxdm-test/xsessions/broken.desktop <<'EOF'
 [Desktop Entry]
 Name=Broken X11

@@ -157,16 +157,29 @@ fn drop_privileges(user: &User) {
     let _ = nix::unistd::setuid(Uid::from_raw(user.uid.as_raw()));
 }
 
-/// waitpid that retries on EINTR (a signal must not make us abandon a child).
-fn wait_retry(pid: i32, status: &mut i32) -> i32 {
+/// waitpid that retries on EINTR — and when a fatal signal (SIGTERM,
+/// SIGHUP, SIGQUIT) arrives while duxdm is waiting for the session, the
+/// session is taken down too (systemd sends SIGTERM to the whole cgroup,
+/// but the session must not be orphaned when duxdm leaves). The signal is
+/// re-raised so the main loop still sees it and exits cleanly.
+/// `pgroup` selects killing the child's whole process group (session
+/// children become group leaders so Ctrl+C reaches their programs).
+fn wait_retry(pid: i32, status: &mut i32, pgroup: bool) -> i32 {
     loop {
         let r = unsafe { libc::waitpid(pid, status, 0) };
         if r != -1 {
             return r;
         }
-        if std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
-            return r;
+        if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+            if let Some(sig) = crate::signals::interrupted() {
+                if crate::signals::is_fatal(sig) {
+                    unsafe { libc::kill(if pgroup { -pid } else { pid }, libc::SIGTERM) };
+                    crate::signals::pending_again(sig);
+                }
+            }
+            continue;
         }
+        return r;
     }
 }
 
@@ -258,6 +271,26 @@ pub fn run_session(
                 // compositor expects a sane terminal), become the user,
                 // exec the session. Keep the controlling terminal (no
                 // setsid) so the compositor owns this VT.
+                //
+                // The session gets its OWN process group and becomes the
+                // tty's foreground group — like getty/login do. Ctrl+C and
+                // job control then go to the session's programs, not to
+                // duxdm, and duxdm can take the whole group down on a
+                // fatal signal by killing -pgid. Moving itself to the
+                // foreground from a background group raises SIGTTOU, so
+                // ignore it for that one call and restore the default
+                // before exec (job control must work in the session).
+                let _ = nix::unistd::setpgid(
+                    nix::unistd::Pid::from_raw(0),
+                    nix::unistd::Pid::from_raw(0),
+                );
+                const TIOCSPGRP: libc::c_ulong = 0x5410;
+                let pid = std::process::id() as libc::c_int;
+                unsafe {
+                    libc::signal(libc::SIGTTOU, libc::SIG_IGN);
+                    libc::ioctl(state.fd, TIOCSPGRP, &pid);
+                    libc::signal(libc::SIGTTOU, libc::SIG_DFL);
+                }
                 let _ = tcsetattr(
                     // SAFETY: the fd stays open for the whole process lifetime.
                     unsafe { std::os::fd::BorrowedFd::borrow_raw(state.fd) },
@@ -274,7 +307,7 @@ pub fn run_session(
             }
             pid => {
                 let mut status = 0;
-                wait_retry(pid, &mut status);
+                wait_retry(pid, &mut status, true);
             }
         }
         return;
@@ -359,13 +392,26 @@ fn run_x11_session(
                     eprintln!("duxdm: fork failed (session)");
                     unsafe { libc::kill(server, libc::SIGTERM) };
                     let mut s = 0;
-                    wait_retry(server, &mut s);
+                    wait_retry(server, &mut s, false);
                     let _ = std::fs::remove_file(&server_auth);
                     let _ = std::fs::remove_file(&user_auth);
                 }
                 0 => {
                     // User child: wait for the server socket, then run the
-                    // session against it.
+                    // session against it. Own process group like the
+                    // Wayland path: Ctrl+C goes to the session, and duxdm
+                    // can take the whole group down on a fatal signal.
+                    let _ = nix::unistd::setpgid(
+                        nix::unistd::Pid::from_raw(0),
+                        nix::unistd::Pid::from_raw(0),
+                    );
+                    const TIOCSPGRP: libc::c_ulong = 0x5410;
+                    let pgid = std::process::id() as libc::c_int;
+                    unsafe {
+                        libc::signal(libc::SIGTTOU, libc::SIG_IGN);
+                        libc::ioctl(state.fd, TIOCSPGRP, &pgid);
+                        libc::signal(libc::SIGTTOU, libc::SIG_DFL);
+                    }
                     let _ = tcsetattr(
                         // SAFETY: as above.
                         unsafe { std::os::fd::BorrowedFd::borrow_raw(state.fd) },
@@ -388,10 +434,10 @@ fn run_x11_session(
                     // Parent: wait for the user's session to end, then stop
                     // the X server and clean up the auth files.
                     let mut status = 0;
-                    wait_retry(session, &mut status);
+                    wait_retry(session, &mut status, true);
                     unsafe { libc::kill(server, libc::SIGTERM) };
                     let mut s = 0;
-                    wait_retry(server, &mut s);
+                    wait_retry(server, &mut s, false);
                     let _ = std::fs::remove_file(&server_auth);
                     let _ = std::fs::remove_file(&user_auth);
                 }
