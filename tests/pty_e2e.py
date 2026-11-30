@@ -112,11 +112,17 @@ def main():
 
     def expect_buffered(fd, needle, timeout=12.0, label=""):
         nonlocal pending
+        nonlocal consumed
         deadline = time.time() + timeout
-        while needle.encode() not in pending:
+        # Match only against output produced after the previous match: a
+        # stale needle from an earlier phase would match instantly and
+        # desync the whole scenario. Everything before the watermark stays
+        # in `pending` (later asserts may still need earlier lines), but is
+        # never matched again.
+        while needle.encode() not in pending[consumed:]:
             if time.time() > deadline:
                 raise AssertionError(
-                    f"did not see {needle!r} ({label}) within {timeout}s; got: {pending!r}"
+                    f"did not see {needle!r} ({label}) within {timeout}s; got: {pending[consumed:]!r}"
                 )
             r, _, _ = select.select([fd], [], [], 0.2)
             if r:
@@ -127,15 +133,18 @@ def main():
                 if not chunk:
                     break
                 pending += chunk
-        if needle.encode() not in pending:
+        if needle.encode() not in pending[consumed:]:
             raise AssertionError(
-                f"did not see {needle!r} ({label}); got: {pending!r}"
+                f"did not see {needle!r} ({label}); got: {pending[consumed:]!r}"
             )
+        idx = pending.index(needle.encode(), consumed) + len(needle.encode())
+        consumed = idx
         return pending
 
     try:
         fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
         orig_echo = echo_state(master)
+        consumed = 0
 
         # 1. first prompt
         expect_buffered(master, "login:", label="first login prompt")
@@ -165,7 +174,7 @@ def main():
         expect_buffered(master, "RUNTIME-OK", label="XDG_RUNTIME_DIR set")
         expect_buffered(master, "SEAT-OK", label="XDG_SEAT set")
         expect_buffered(master, "VTNR-OK", label="XDG_VTNR set")
-        pending = b""  # drop stale output; wait for the FRESH login prompt
+        pending = b""; consumed = 0  # drop stale output; wait for the FRESH login prompt
         expect_buffered(master, "login:", label="back at login after session")
         check("echo restored after session", wait_echo_on(master))
 
@@ -184,7 +193,7 @@ def main():
 
         # 5. ^C while entering the password redraws a fresh login prompt
         #    (getty-like) — the classic trap: echo must come back on.
-        pending = b""  # fresh screen for this step
+        pending = b""; consumed = 0  # fresh screen for this step
         send(master, USER.encode() + b"\r")
         expect_buffered(master, "password:", label="password prompt (^C test)")
         check("password echo off (^C test)", wait_echo_off(master))
@@ -207,7 +216,7 @@ def main():
 
         # 6. SIGTERM (as from systemd) also exits cleanly with the tty restored.
         pid2, master2 = spawn()
-        pending = b""  # drop stale output; wait for duxdm #2 to be ready
+        pending = b""; consumed = 0  # drop stale output; wait for duxdm #2 to be ready
         expect_buffered(master2, "login:", label="login prompt (sigterm test)")
         os.kill(pid2, 15)
         _, status = os.waitpid(pid2, 0)
@@ -220,7 +229,7 @@ def main():
         #    them behind). The Sleeper session is a process-group leader;
         #    duxdm kills -pgid on the fatal signal.
         pid3, master3 = spawn()
-        pending = b""
+        pending = b""; consumed = 0
         expect_buffered(master3, "login:", label="login prompt (orphan test)")
         send(master3, USER.encode() + b"\r")
         expect_buffered(master3, "password:", label="password prompt (orphan test)")
@@ -245,9 +254,12 @@ def main():
         FAILURES.append("driver raised")
         try:
             os.kill(pid, 9)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
             pass
-        _, _ = os.waitpid(pid, 0)
+        try:
+            _, _ = os.waitpid(pid, 0)
+        except (ChildProcessError, ProcessLookupError):
+            pass
     finally:
         try:
             os.close(master)

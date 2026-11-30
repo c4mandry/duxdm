@@ -103,6 +103,8 @@ Options:\n  -v, --version   print the version and exit\n  -h, --help      print 
         let pgid = libc::getpgrp();
         libc::tcsetpgrp(0, pgid);
     }
+    // Drop leftover Xauthority files from crashed earlier runs.
+    launch::clean_stale_auth_files();
     // pam_systemd also honors these when creating the logind session.
     // XDG_SESSION_CLASS matters most: without it, a root caller gets a
     // class=manager session, which logind forbids from changing session
@@ -133,12 +135,11 @@ Options:\n  -v, --version   print the version and exit\n  -h, --help      print 
     loop {
         // A signal arrived while idle (or a fatal one wasn't consumed
         // elsewhere): leave cleanly, terminal restored.
-        if let Some(sig) = signals::interrupted() {
-            if signals::is_fatal(sig) {
+        if let Some(sig) = signals::interrupted()
+            && signals::is_fatal(sig) {
                 break;
             }
             // ^C between screens: redraw the login screen instead.
-        }
 
         // A finished session may have left the tty in raw mode or with
         // echo off; reset to getty-like line editing before every prompt.

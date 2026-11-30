@@ -149,12 +149,11 @@ fn read_line(echo: bool) -> io::Result<Line> {
             }
             0x7f | 0x08 => {
                 // backspace
-                if buf.pop().is_some() {
-                    if echo {
+                if buf.pop().is_some()
+                    && echo {
                         print!("\x08 \x08");
                         io::stdout().flush()?;
                     }
-                }
             }
             _ => {
                 // Printable only — no control characters in a username/password.
@@ -320,5 +319,5 @@ fn draw_menu(entries: &[crate::sessions::SessionEntry], sel: usize) {
 }
 
 fn io_err(e: nix::errno::Errno) -> io::Error {
-    io::Error::new(io::ErrorKind::Other, e.to_string())
+    io::Error::other(e.to_string())
 }

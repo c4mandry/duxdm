@@ -171,23 +171,62 @@ fn wait_retry(pid: i32, status: &mut i32, pgroup: bool) -> i32 {
             return r;
         }
         if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
-            if let Some(sig) = crate::signals::interrupted() {
-                if crate::signals::is_fatal(sig) {
+            if let Some(sig) = crate::signals::interrupted()
+                && crate::signals::is_fatal(sig) {
                     unsafe { libc::kill(if pgroup { -pid } else { pid }, libc::SIGTERM) };
                     crate::signals::pending_again(sig);
                 }
-            }
             continue;
         }
         return r;
     }
 }
 
-/// Poll until a path appears (bounded).
-fn wait_for_path(path: &str, timeout: Duration) {
-    let start = Instant::now();
-    while !Path::new(path).exists() && start.elapsed() < timeout {
-        std::thread::sleep(Duration::from_millis(100));
+/// Is the X server process gone? kill(pid, 0) stays "alive" for zombies
+/// until the parent reaps them, so read /proc/<pid>/stat directly: state
+/// field 3 is 'Z' for zombies (and the file vanishes once reaped).
+fn server_is_dead(pid: i32) -> bool {
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return true; // /proc entry gone — reaped
+    };
+    // Format: "pid (comm) state ..." — comm may contain spaces, so skip
+    // to the first character after the closing paren.
+    let after = stat.split_once(')').map(|(_, rest)| rest);
+    let state = after
+        .and_then(|rest| rest.trim_start().chars().next())
+        .unwrap_or('?');
+    state == 'Z' || state == 'X'
+}
+
+/// Remove leftover Xauthority files from previous runs (a SIGKILLed duxdm
+/// can't clean up after itself). Only files whose embedded PID no longer
+/// exists are removed — a concurrent duxdm's files are left alone.
+pub fn clean_stale_auth_files() {
+    let Ok(rd) = std::fs::read_dir("/tmp") else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let Some(suffix) = name
+            .strip_prefix("duxdm-server-auth-")
+            .or_else(|| name.strip_prefix("duxdm-user-auth-"))
+        else {
+            continue;
+        };
+        let Ok(pid) = suffix.parse::<i32>() else {
+            continue;
+        };
+        if pid <= 0 {
+            continue;
+        }
+        // kill(pid, 0) succeeds (or fails with EPERM — still alive) while
+        // the process exists; ESRCH means it's gone and the file is stale.
+        let alive = unsafe { libc::kill(pid, 0) } == 0
+            || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+        if !alive {
+            let _ = std::fs::remove_file(entry.path());
+        }
     }
 }
 
@@ -420,7 +459,18 @@ fn run_x11_session(
                     );
                     drop_privileges(user);
                     let socket = format!("/tmp/.X11-unix/X{display}");
-                    wait_for_path(&socket, Duration::from_secs(5));
+                    // Wait for the server's socket, but never hang on a
+                    // dead server: bail out early when the X server process
+                    // is gone (slow machines can take several seconds to
+                    // start the server; 15 s is a generous bound).
+                    let deadline = Instant::now() + Duration::from_secs(15);
+                    while !Path::new(&socket).exists() && Instant::now() < deadline {
+                        if server_is_dead(server) {
+                            eprintln!("duxdm: X server exited before opening its socket");
+                            std::process::exit(1);
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
                     let mut c = Command::new("/bin/sh");
                     c.arg("-c").arg(&entry.exec);
                     c.envs(env.iter().cloned())
