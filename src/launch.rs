@@ -19,8 +19,14 @@ use crate::tui::TerminalState;
 /// Standard PATH used for the user's session.
 const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
-/// The VT the console is currently on (e.g. "7" for tty7).
+/// The VT the console is currently on (e.g. "7" for tty7). A spawned
+/// greeter knows its VT from DUXDM_VT before the console switches to it.
 fn current_vt() -> String {
+    if let Ok(vt) = std::env::var("DUXDM_VT")
+        && !vt.is_empty()
+    {
+        return vt;
+    }
     std::fs::read_to_string("/sys/class/tty/tty0/active")
         .map(|s| s.trim().trim_start_matches("tty").to_string())
         .unwrap_or_else(|_| "1".to_string())
@@ -149,12 +155,28 @@ fn session_env(user: &User, username: &str, entry: &SessionEntry, vt: &str) -> V
     env
 }
 
-/// Drop to the user: supplementary groups, gid, then uid.
-fn drop_privileges(user: &User) {
+/// Drop to the user: supplementary groups, gid, then uid. The drop must
+/// NEVER fail silently — a session that keeps running as root after a
+/// successful user login is a privilege escalation. Returns false (caller
+/// aborts the session) when any step fails or the final euid isn't the
+/// target user.
+fn drop_privileges(user: &User) -> bool {
     let cname = std::ffi::CString::new(user.name.clone()).expect("user name contains no NUL");
-    let _ = nix::unistd::initgroups(&cname, Gid::from_raw(user.gid.as_raw()));
-    let _ = nix::unistd::setgid(Gid::from_raw(user.gid.as_raw()));
-    let _ = nix::unistd::setuid(Uid::from_raw(user.uid.as_raw()));
+    let gid = Gid::from_raw(user.gid.as_raw());
+    let uid = Uid::from_raw(user.uid.as_raw());
+    let ok = nix::unistd::initgroups(&cname, gid).is_ok()
+        && nix::unistd::setgid(gid).is_ok()
+        && nix::unistd::setuid(uid).is_ok()
+        // The real test: what would the kernel actually run as now?
+        && unsafe { libc::geteuid() } == user.uid.as_raw()
+        && unsafe { libc::getegid() } == user.gid.as_raw();
+    if !ok {
+        eprintln!(
+            "duxdm: refusing to start the session — could not drop privileges to {} (uid {})",
+            user.name, user.uid.as_raw()
+        );
+    }
+    ok
 }
 
 /// waitpid that retries on EINTR — and when a fatal signal (SIGTERM,
@@ -336,7 +358,9 @@ pub fn run_session(
                     SetArg::TCSANOW,
                     &state.original,
                 );
-                drop_privileges(&user);
+                if !drop_privileges(&user) {
+                    std::process::exit(1);
+                }
                 let mut c = Command::new("/bin/sh");
                 c.arg("-c").arg(&entry.exec);
                 c.envs(env);
@@ -457,7 +481,12 @@ fn run_x11_session(
                         SetArg::TCSANOW,
                         &state.original,
                     );
-                    drop_privileges(user);
+                    if !drop_privileges(user) {
+                        // The X server is already running; take it down with
+                        // us — a root session must not linger.
+                        unsafe { libc::kill(server, libc::SIGTERM) };
+                        std::process::exit(1);
+                    }
                     let socket = format!("/tmp/.X11-unix/X{display}");
                     // Wait for the server's socket, but never hang on a
                     // dead server: bail out early when the X server process

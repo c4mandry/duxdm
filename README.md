@@ -13,9 +13,20 @@ password: ******
 ```
 
 - **Wayland** sessions are executed directly on the current VT.
-- **X11** sessions get a root-owned X server started by duxdm (no xinit).
+- **X11** sessions get a root-owned X server started by duxdm (no xinit);
+  the session itself always runs as the logged-in user (the privilege drop
+  is verified and fails loudly rather than ever running a user session as
+  root).
 - Authentication via **PAM** (the same `common-auth` stack as `login`/`getty`).
-- One small Rust binary (~650 KB), no GUI toolkit, no config files, no bloat.
+- **Logout = password-only re-login**: after your session ends you get a
+  one-field prompt for the SAME user and the SAME session — no username,
+  no session picker. Leave it empty for a different user, `q` hands the
+  console to getty.
+- **Switch user from your DE**: duxdm owns the standard
+  `org.freedesktop.DisplayManager` D-Bus interface. The DE's "switch user"
+  button (or `duxdm --switch-greeter [user]`) opens a fresh login screen on
+  a free VT and leaves the current session running.
+- One small Rust binary, no GUI toolkit, no config files, no bloat.
 
 ## Install (Debian/Ubuntu)
 

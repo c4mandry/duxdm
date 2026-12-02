@@ -1,0 +1,7 @@
+[D-BUS Service]
+Name=org.freedesktop.DisplayManager
+# Never auto-activate: the bus name belongs to the RUNNING duxdm only.
+# (A DE calling it while duxdm is down must get an error, not a daemon
+# started without a tty.)
+Exec=/bin/false
+User=root

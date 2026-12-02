@@ -1,9 +1,10 @@
 [package]
 name = "duxdm"
-version = "0.1.8"
+version = "0.2.0"
 edition = "2024"
 
 [dependencies]
 libc = "0.2.191"
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 nix = { version = "0.32.0", features = ["term", "user", "fs", "process"] }
 pam = "0.8.0"

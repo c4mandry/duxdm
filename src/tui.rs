@@ -318,6 +318,69 @@ fn draw_menu(entries: &[crate::sessions::SessionEntry], sel: usize) {
     io::stdout().flush().ok();
 }
 
+/// What the re-login (post-logout) screen decided.
+pub enum ReloginOutcome {
+    /// The same user typed a password — authenticate and start the
+    /// remembered session again.
+    SameUser(String),
+    /// Empty line (or ^C/^D): leave this screen for the full login flow
+    /// (different user / different session).
+    Full,
+    /// "q" alone: hand the console to getty.
+    Quit,
+    /// Fatal signal / tty gone.
+    Cancelled,
+}
+
+/// After a session logs out, offer the SAME user a password-only prompt:
+/// no session picker, no username — Enter re-signs them in with the
+/// remembered session (like a locked screen, but unlocked-by-password).
+/// An empty password line (or ^C/^D) falls back to the full login screen;
+/// "q" alone hands the console to getty.
+pub fn relogin_screen(
+    state: &TerminalState,
+    username: &str,
+    session_name: Option<&str>,
+) -> Result<ReloginOutcome, ()> {
+    print!("\x1b[2J\x1b[H");
+    print!("\x1b[1mduxdm\x1b[0m — logged out\n\n");
+    match session_name {
+        Some(s) => println!("Sign in again as \x1b[1m{username}\x1b[0m ({s})"),
+        None => println!("Sign in again as \x1b[1m{username}\x1b[0m"),
+    }
+    println!("\nEnter = sign in · empty line = different user · q = console\n");
+    io::stdout().flush().ok();
+
+    // One password entry: every outcome returns (a wrong password makes
+    // main() loop back and redraw this screen).
+    print!("password: ");
+    io::stdout().flush().ok();
+    set_echo(state, false).ok();
+    let line = match read_line(false) {
+        Ok(Line::Text(t)) => t,
+        Ok(Line::Interrupt) => {
+            set_echo(state, true).ok();
+            return Ok(ReloginOutcome::Full);
+        }
+        Ok(Line::Fatal) => {
+            set_echo(state, true).ok();
+            return Ok(ReloginOutcome::Cancelled);
+        }
+        _ => {
+            set_echo(state, true).ok();
+            return Ok(ReloginOutcome::Cancelled);
+        }
+    };
+    set_echo(state, true).ok();
+    if line.is_empty() {
+        return Ok(ReloginOutcome::Full);
+    }
+    if line == "q" {
+        return Ok(ReloginOutcome::Quit);
+    }
+    Ok(ReloginOutcome::SameUser(line))
+}
+
 fn io_err(e: nix::errno::Errno) -> io::Error {
     io::Error::other(e.to_string())
 }
